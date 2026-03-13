@@ -1,4 +1,66 @@
+import type { GetV2ListSessionsParams } from "@/app/api/__generated__/models/getV2ListSessionsParams";
+import {
+  ChatSessionStartType,
+  type ChatSessionStartType as ChatSessionStartTypeValue,
+} from "@/app/api/__generated__/models/chatSessionStartType";
 import type { UIMessage } from "ai";
+
+export const COPILOT_SESSION_LIST_LIMIT = 50;
+
+export function getSessionListParams(
+  includeNonManual: boolean,
+): GetV2ListSessionsParams {
+  return {
+    limit: COPILOT_SESSION_LIST_LIMIT,
+    with_auto: includeNonManual,
+  };
+}
+
+export function isNonManualSessionStartType(
+  startType: ChatSessionStartTypeValue | null | undefined,
+): boolean {
+  return startType != null && startType !== ChatSessionStartType.MANUAL;
+}
+
+export function getSessionStartTypeLabel(
+  startType: ChatSessionStartTypeValue,
+): string | null {
+  switch (startType) {
+    case ChatSessionStartType.AUTOPILOT_NIGHTLY:
+      return "Nightly";
+    case ChatSessionStartType.AUTOPILOT_CALLBACK:
+      return "Callback";
+    case ChatSessionStartType.AUTOPILOT_INVITE_CTA:
+      return "Invite CTA";
+    default:
+      return null;
+  }
+}
+
+export function formatSessionDate(dateString: string): string {
+  const date = new Date(dateString);
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+
+  if (diffDays === 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  if (diffDays < 7) return `${diffDays} days ago`;
+
+  const day = date.getDate();
+  const ordinal =
+    day % 10 === 1 && day !== 11
+      ? "st"
+      : day % 10 === 2 && day !== 12
+        ? "nd"
+        : day % 10 === 3 && day !== 13
+          ? "rd"
+          : "th";
+  const month = date.toLocaleDateString("en-US", { month: "short" });
+  const year = date.getFullYear();
+
+  return `${day}${ordinal} ${month} ${year}`;
+}
 
 /** Mark any in-progress tool parts as completed/errored so spinners stop. */
 export function resolveInProgressTools(

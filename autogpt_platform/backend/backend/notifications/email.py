@@ -1,5 +1,6 @@
 import logging
 import pathlib
+from typing import Any
 
 from postmarker.core import PostmarkClient
 from postmarker.models.emails import EmailManager
@@ -7,6 +8,7 @@ from prisma.enums import NotificationType
 from pydantic import BaseModel
 
 from backend.data.notifications import (
+    AgentRunData,
     NotificationDataType_co,
     NotificationEventModel,
     NotificationTypeOverride,
@@ -45,6 +47,80 @@ class EmailSender:
         self.formatter = TextFormatter()
 
     MAX_EMAIL_CHARS = 5_000_000  # ~5MB buffer
+
+    def _build_large_output_summary(
+        self,
+        data: (
+            NotificationEventModel[NotificationDataType_co]
+            | list[NotificationEventModel[NotificationDataType_co]]
+        ),
+        *,
+        email_size: int,
+        base_url: str,
+    ) -> str:
+        if isinstance(data, list):
+            if not data:
+                return (
+                    "⚠️ A notification generated a very large output "
+                    f"({email_size / 1_000_000:.2f} MB)."
+                )
+            event = data[0]
+        else:
+            event = data
+        execution_url = (
+            f"{base_url}/executions/{event.id}" if event.id is not None else None
+        )
+
+        if isinstance(event.data, AgentRunData):
+            lines = [
+                f"⚠️ Your agent '{event.data.agent_name}' generated a very large output ({email_size / 1_000_000:.2f} MB).",
+                "",
+                f"Execution time: {event.data.execution_time}",
+                f"Credits used: {event.data.credits_used}",
+            ]
+            if execution_url is not None:
+                lines.append(f"View full results: {execution_url}")
+            return "\n".join(lines)
+
+        lines = [
+            f"⚠️ A notification generated a very large output ({email_size / 1_000_000:.2f} MB).",
+        ]
+        if execution_url is not None:
+            lines.extend(["", f"View full results: {execution_url}"])
+        return "\n".join(lines)
+
+    def send_template(
+        self,
+        *,
+        user_email: str,
+        subject: str,
+        template_name: str,
+        data: dict[str, Any] | None = None,
+        user_unsubscribe_link: str | None = None,
+    ) -> None:
+        if not self.postmark:
+            logger.warning("Postmark client not initialized, email not sent")
+            return
+
+        base_url = (
+            settings.config.frontend_base_url or settings.config.platform_base_url
+        )
+        unsubscribe_link = user_unsubscribe_link or f"{base_url}/profile/settings"
+
+        _, full_message = self.formatter.format_email(
+            subject_template="{{ subject }}",
+            base_template=self._read_template("templates/base.html.jinja2"),
+            content_template=self._read_template(f"templates/{template_name}"),
+            data={"subject": subject, **(data or {})},
+            unsubscribe_link=unsubscribe_link,
+        )
+
+        self._send_email(
+            user_email=user_email,
+            subject=subject,
+            body=full_message,
+            user_unsubscribe_link=user_unsubscribe_link,
+        )
 
     def send_templated(
         self,
@@ -90,13 +166,10 @@ class EmailSender:
                 "Sending summary email instead."
             )
 
-            # Create lightweight summary
-            summary_message = (
-                f"⚠️ Your agent '{getattr(data, 'agent_name', 'Unknown')}' "
-                f"generated a very large output ({email_size / 1_000_000:.2f} MB).\n\n"
-                f"Execution time: {getattr(data, 'execution_time', 'N/A')}\n"
-                f"Credits used: {getattr(data, 'credits_used', 'N/A')}\n"
-                f"View full results: {base_url}/executions/{getattr(data, 'id', 'N/A')}"
+            summary_message = self._build_large_output_summary(
+                data,
+                email_size=email_size,
+                base_url=base_url,
             )
 
             self._send_email(
@@ -123,16 +196,17 @@ class EmailSender:
         logger.debug(
             f"Template full path: {pathlib.Path(__file__).parent / template_path}"
         )
-        base_template_path = "templates/base.html.jinja2"
-        with open(pathlib.Path(__file__).parent / base_template_path, "r") as file:
-            base_template = file.read()
-        with open(pathlib.Path(__file__).parent / template_path, "r") as file:
-            template = file.read()
+        base_template = self._read_template("templates/base.html.jinja2")
+        template = self._read_template(template_path)
         return Template(
             subject_template=notification_type_override.subject,
             body_template=template,
             base_template=base_template,
         )
+
+    def _read_template(self, template_path: str) -> str:
+        with open(pathlib.Path(__file__).parent / template_path, "r") as file:
+            return file.read()
 
     def _send_email(
         self,
@@ -158,4 +232,18 @@ class EmailSender:
                 if user_unsubscribe_link
                 else None
             ),
+        )
+
+    def send_html(
+        self,
+        user_email: str,
+        subject: str,
+        body: str,
+        user_unsubscribe_link: str | None = None,
+    ) -> None:
+        self._send_email(
+            user_email=user_email,
+            subject=subject,
+            body=body,
+            user_unsubscribe_link=user_unsubscribe_link,
         )

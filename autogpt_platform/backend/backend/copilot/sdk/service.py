@@ -12,7 +12,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import AsyncGenerator
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import openai
 from claude_agent_sdk import (
@@ -56,9 +56,9 @@ from ..response_model import (
     StreamToolOutputAvailable,
 )
 from ..service import (
-    _build_system_prompt,
     _generate_session_title,
     _is_langfuse_configured,
+    _resolve_system_prompt,
 )
 from ..tools.e2b_sandbox import get_or_create_sandbox, pause_sandbox_direct
 from ..tools.sandbox import WORKSPACE_PREFIX, make_session_path
@@ -85,6 +85,10 @@ from .transcript_builder import TranscriptBuilder
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
+
+
+class _ClaudeSDKTransport(Protocol):
+    async def write(self, data: str) -> None: ...
 
 
 def _setup_langfuse_otel() -> None:
@@ -134,6 +138,16 @@ def _setup_langfuse_otel() -> None:
 
 
 _setup_langfuse_otel()
+
+
+async def _write_multimodal_query(
+    client: ClaudeSDKClient,
+    user_message: dict[str, Any],
+) -> None:
+    transport = cast(_ClaudeSDKTransport | None, getattr(client, "_transport", None))
+    if transport is None:
+        raise RuntimeError("Claude SDK transport is unavailable for multimodal input")
+    await transport.write(json.dumps(user_message) + "\n")
 
 
 # Set to hold background tasks to prevent garbage collection
@@ -689,7 +703,7 @@ async def stream_chat_completion_sdk(
     session = await upsert_chat_session(session)
 
     # Generate title for new sessions (first user message)
-    if is_user_message and not session.title:
+    if is_user_message and session.is_manual and not session.title:
         user_messages = [m for m in session.messages if m.role == "user"]
         if len(user_messages) == 1:
             first_message = user_messages[0].content or message or ""
@@ -804,7 +818,11 @@ async def stream_chat_completion_sdk(
 
         e2b_sandbox, (base_system_prompt, _), dl = await asyncio.gather(
             _setup_e2b(),
-            _build_system_prompt(user_id, has_conversation_history=has_history),
+            _resolve_system_prompt(
+                session,
+                user_id,
+                has_conversation_history=has_history,
+            ),
             _fetch_transcript(),
         )
 
@@ -861,7 +879,7 @@ async def stream_chat_completion_sdk(
                 "Claude Code CLI subscription (requires `claude login`)."
             )
 
-        mcp_server = create_copilot_mcp_server(use_e2b=use_e2b)
+        mcp_server = create_copilot_mcp_server(session, use_e2b=use_e2b)
 
         sdk_model = _resolve_sdk_model()
 
@@ -875,7 +893,7 @@ async def stream_chat_completion_sdk(
             on_compact=compaction.on_compact,
         )
 
-        allowed = get_copilot_tool_names(use_e2b=use_e2b)
+        allowed = get_copilot_tool_names(session, use_e2b=use_e2b)
         disallowed = get_sdk_disallowed_tools(use_e2b=use_e2b)
 
         def _on_stderr(line: str) -> None:
@@ -976,10 +994,7 @@ async def stream_chat_completion_sdk(
                     "parent_tool_use_id": None,
                     "session_id": session_id,
                 }
-                assert client._transport is not None  # noqa: SLF001
-                await client._transport.write(  # noqa: SLF001
-                    json.dumps(user_msg) + "\n"
-                )
+                await _write_multimodal_query(client, user_msg)
                 # Capture user message in transcript (multimodal)
                 transcript_builder.append_user(content=content_blocks)
             else:

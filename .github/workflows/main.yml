@@ -1,0 +1,46 @@
+name: Run AutoGPT
+
+on:
+  workflow_dispatch:  # Bisa dijalankan manual dari Actions tab
+  schedule:
+    - cron: '0 */6 * * *'  # Optional: jalan tiap 6 jam
+
+jobs:
+  run-autogpt:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      
+      - name: Install dependencies
+        run: |
+          cd autogpt
+          pip install -r requirements.txt
+          pip install python-dotenv openai
+      
+      - name: Setup environment
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_API_BASE_URL: ${{ secrets.OPENAI_API_BASE_URL }}
+        run: |
+          cd autogpt
+          cp .env.template .env
+          echo "OPENAI_API_KEY=$OPENAI_API_KEY" >> .env
+          echo "OPENAI_API_BASE_URL=$OPENAI_API_BASE_URL" >> .env
+      
+      - name: Run AutoGPT
+        run: |
+          cd autogpt
+          python -m autogpt --continuous --skip-news
+      
+      - name: Upload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: autogpt-results
+          path: autogpt/workspace/
